@@ -196,7 +196,10 @@ fn reconstructs_multi_hop_success_with_exact_fee_attribution() {
     assert_eq!(graph.nodes[3].function.as_deref(), Some("transfer"));
 
     // Exact CPU attribution: 1000, 2000, 3000, 4000 out of 10000 -> 10%, 20%, 30%, 40% of 4000 stroops
-    assert_eq!(graph.nodes[0].fee.source, FeeAttributionSource::ExactMetrics);
+    assert_eq!(
+        graph.nodes[0].fee.source,
+        FeeAttributionSource::ExactMetrics
+    );
     assert_eq!(graph.nodes[0].fee.fee_stroops, Some(400));
     assert_eq!(graph.nodes[1].fee.fee_stroops, Some(800));
     assert_eq!(graph.nodes[2].fee.fee_stroops, Some(1200));

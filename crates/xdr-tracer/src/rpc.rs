@@ -70,7 +70,10 @@ struct JsonRpcError {
 }
 
 /// Fetches a transaction's XDR envelope, result, and meta from a Soroban RPC endpoint.
-pub fn fetch_transaction(rpc_url: &str, tx_hash: &str) -> Result<RpcTransactionResponse, TracerError> {
+pub fn fetch_transaction(
+    rpc_url: &str,
+    tx_hash: &str,
+) -> Result<RpcTransactionResponse, TracerError> {
     let body = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,

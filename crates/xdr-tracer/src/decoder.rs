@@ -5,8 +5,8 @@ use graph_core::{
     NodeStatus,
 };
 use stellar_xdr::{
-    ContractEventBody, ContractEventType, DiagnosticEvent, FeeBumpTransactionInnerTx,
-    HostFunction, InvokeHostFunctionOp, Limits, OperationBody, ReadXdr, ScError, ScVal,
+    ContractEventBody, ContractEventType, DiagnosticEvent, FeeBumpTransactionInnerTx, HostFunction,
+    InvokeHostFunctionOp, Limits, OperationBody, ReadXdr, ScError, ScVal,
     SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanTransactionData,
     SorobanTransactionMetaExt, TransactionEnvelope, TransactionExt, TransactionMeta,
     TransactionResult, TransactionResultResult,
@@ -422,10 +422,7 @@ fn find_sc_error(topics: &[ScVal], data: &ScVal) -> Option<ScError> {
     None
 }
 
-fn reconstruct_from_invoke_ops(
-    invoke_ops: &[&InvokeHostFunctionOp],
-    graph: &mut CallGraph,
-) {
+fn reconstruct_from_invoke_ops(invoke_ops: &[&InvokeHostFunctionOp], graph: &mut CallGraph) {
     let mut seq = 1usize;
     let mut contract_to_node: HashMap<String, String> = HashMap::new();
 

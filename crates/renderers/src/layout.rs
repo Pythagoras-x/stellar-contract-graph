@@ -104,8 +104,8 @@ pub fn compute_layout(graph: &CallGraph, direction: LayoutDirection) -> GraphLay
 
     let (canvas_w, canvas_h) = match direction {
         LayoutDirection::TopDown => {
-            let content_w =
-                (max_layer_len as f64) * NODE_W + ((max_layer_len.saturating_sub(1)) as f64) * H_GAP;
+            let content_w = (max_layer_len as f64) * NODE_W
+                + ((max_layer_len.saturating_sub(1)) as f64) * H_GAP;
             let total_w = (content_w + PAD_X * 2.0).max(680.0);
             let total_h = HEADER_H
                 + ((max_depth + 1) as f64) * NODE_H
@@ -131,12 +131,11 @@ pub fn compute_layout(graph: &CallGraph, direction: LayoutDirection) -> GraphLay
             (total_w, total_h)
         }
         LayoutDirection::LeftRight => {
-            let content_h =
-                (max_layer_len as f64) * NODE_H + ((max_layer_len.saturating_sub(1)) as f64) * V_GAP;
-            let total_w = (PAD_X * 2.0
-                + ((max_depth + 1) as f64) * NODE_W
-                + (max_depth as f64) * H_GAP)
-                .max(680.0);
+            let content_h = (max_layer_len as f64) * NODE_H
+                + ((max_layer_len.saturating_sub(1)) as f64) * V_GAP;
+            let total_w =
+                (PAD_X * 2.0 + ((max_depth + 1) as f64) * NODE_W + (max_depth as f64) * H_GAP)
+                    .max(680.0);
             let total_h = HEADER_H + content_h + PAD_BOTTOM;
 
             for (d, layer) in layers.iter().enumerate() {
@@ -220,10 +219,7 @@ fn barycenter(
     let Some(parents) = parent_map.get(&node_idx) else {
         return f64::MAX;
     };
-    let sum: f64 = parents
-        .iter()
-        .filter_map(|p| pos_in_layer.get(p))
-        .sum();
+    let sum: f64 = parents.iter().filter_map(|p| pos_in_layer.get(p)).sum();
     let count = parents
         .iter()
         .filter(|p| pos_in_layer.contains_key(p))

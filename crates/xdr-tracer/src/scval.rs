@@ -80,7 +80,11 @@ pub fn format_scval_preview(val: &ScVal, max_len: usize) -> String {
         ScVal::Bytes(b) => format!("0x{}", hex_preview(b.as_slice(), 8)),
         ScVal::Address(a) => shorten_id(&sc_address_to_string(a)),
         ScVal::Vec(Some(v)) => {
-            let items: Vec<String> = v.iter().take(4).map(|x| format_scval_preview(x, 20)).collect();
+            let items: Vec<String> = v
+                .iter()
+                .take(4)
+                .map(|x| format_scval_preview(x, 20))
+                .collect();
             let suffix = if v.len() > 4 { ", ..." } else { "" };
             format!("[{}{}]", items.join(", "), suffix)
         }

@@ -48,9 +48,7 @@ pub fn render_dot(graph: &CallGraph, opts: &RenderOptions) -> String {
             escape_html(&node.label)
         };
 
-        let mut rows = format!(
-            "<TR><TD ALIGN=\"LEFT\"><B>{header}</B></TD></TR>"
-        );
+        let mut rows = format!("<TR><TD ALIGN=\"LEFT\"><B>{header}</B></TD></TR>");
 
         if opts.show_fees {
             if let Some(fee) = node.fee.fee_stroops {

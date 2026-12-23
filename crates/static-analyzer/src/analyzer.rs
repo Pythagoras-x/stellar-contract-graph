@@ -509,8 +509,7 @@ impl CrateAstVisitor {
                     .to_string();
                 if let Some(mod_name) = &self.current_mod {
                     self.imports.insert(mod_name.clone(), stem.clone());
-                    self.imports
-                        .insert(normalize_ident(mod_name), stem.clone());
+                    self.imports.insert(normalize_ident(mod_name), stem.clone());
                 }
                 self.imports.insert(self.crate_name.clone(), stem);
             }

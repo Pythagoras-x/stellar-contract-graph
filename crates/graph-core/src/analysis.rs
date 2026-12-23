@@ -126,13 +126,7 @@ impl CallGraph {
 
         for node in &self.nodes {
             if !state.contains_key(node.id.as_str()) {
-                dfs_cycles(
-                    node.id.as_str(),
-                    &adj,
-                    &mut state,
-                    &mut stack,
-                    &mut cycles,
-                );
+                dfs_cycles(node.id.as_str(), &adj, &mut state, &mut stack, &mut cycles);
             }
         }
 
@@ -289,10 +283,7 @@ mod tests {
             make_node("a", 0, NodeStatus::Success, None),
             make_node("b", 0, NodeStatus::Success, None),
         ];
-        g.edges = vec![
-            make_edge("e1", "a", "b", 1),
-            make_edge("e2", "b", "a", 2),
-        ];
+        g.edges = vec![make_edge("e1", "a", "b", 1), make_edge("e2", "b", "a", 2)];
         let cycles = g.detect_cycles();
         assert_eq!(cycles.len(), 1);
         assert_eq!(cycles[0], vec!["a", "b", "a"]);

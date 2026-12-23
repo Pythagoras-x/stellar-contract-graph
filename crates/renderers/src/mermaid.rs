@@ -119,9 +119,7 @@ pub fn render_mermaid(graph: &CallGraph, opts: &RenderOptions) -> String {
 }
 
 fn escape_mermaid(s: &str) -> String {
-    s.replace('"', "&quot;")
-        .replace('\n', " ")
-        .replace('\r', "")
+    s.replace('"', "'").replace(['\n', '\r'], " ")
 }
 
 fn escape_comment(s: &str) -> String {

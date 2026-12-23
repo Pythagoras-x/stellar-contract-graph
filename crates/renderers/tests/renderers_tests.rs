@@ -86,6 +86,7 @@ fn renders_all_formats_cleanly() {
     assert!(mmd.contains("flowchart TD"));
     assert!(mmd.contains("class n1 panic;"));
     assert!(mmd.contains("linkStyle 0 stroke:#dc2626"));
+    assert!(!mmd.contains("&quot;"));
 
     let dot = render(&g, OutputFormat::Dot, &opts);
     assert!(dot.contains("digraph soroban_call_graph"));

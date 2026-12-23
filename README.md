@@ -76,10 +76,11 @@ Example Mermaid output for a failing multi-hop call (`DEX -> Vault -> SAC` panic
 
 ```mermaid
 flowchart TD
-    n0["CDEX1...1111::swap()<br/>args: [1000, &quot;USDC&quot;]<br/>fee: 1200 stroops (28.6%)"]
+    n0["CDEX1...1111::swap()<br/>args: [1000, 'USDC']<br/>fee: 1200 stroops (28.6%)"]
     n1["CSAC2...2222::transfer()<br/>[SAC Token]<br/>fee: 3000 stroops (71.4%)<br/>ERR: ContractError(#10)"]
     n0 ==>|"#1 transfer"| n1
 
+    classDef err fill:#fef2f2,stroke:#ef4444,color:#991b1b,stroke-width:3px;
     classDef panic fill:#dc2626,stroke:#7f1d1d,color:#ffffff,stroke-width:3px;
     class n0 err;
     class n1 panic;

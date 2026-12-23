@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/graph-core",
+    "crates/xdr-tracer",
+    "crates/static-analyzer",
+    "crates/renderers",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Pythagoras-x/stellar-contract-graph"
+description = "Cross-contract call graph visualiser for Soroban transactions and Cargo workspaces"
+
+[workspace.dependencies]
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+stellar-xdr = { version = "30.0.0", features = ["base64", "serde"] }
+stellar-strkey = "1.0.1"
+clap = { version = "4.5", features = ["derive"] }
+ureq = { version = "2.12", features = ["json"] }
+cargo_metadata = "0.19"
+syn = { version = "2.0", features = ["full", "visit"] }
+quote = "1.0"
+walkdir = "2.5"
+toml = "0.8"
+colored = "3.0"
+tempfile = "3.15"

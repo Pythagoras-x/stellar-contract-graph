@@ -1,0 +1,18 @@
+[package]
+name = "stellar-contract-graph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "stellar-contract-graph"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+colored = { workspace = true }
+graph-core = { path = "../graph-core" }
+renderers = { path = "../renderers" }
+static-analyzer = { path = "../static-analyzer" }
+xdr-tracer = { path = "../xdr-tracer" }

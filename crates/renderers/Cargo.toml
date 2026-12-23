@@ -1,0 +1,9 @@
+[package]
+name = "renderers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+graph-core = { path = "../graph-core" }
+serde_json = { workspace = true }

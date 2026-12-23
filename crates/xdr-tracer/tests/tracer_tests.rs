@@ -1,0 +1,267 @@
+use graph_core::{FeeAttributionSource, GraphMode, NodeStatus};
+use stellar_xdr::{
+    ContractEvent, ContractEventBody, ContractEventType, ContractEventV0, ContractExecutable,
+    ContractId, DiagnosticEvent, ExtensionPoint, Hash, HostFunction, InvokeContractArgs,
+    InvokeHostFunctionOp, LedgerFootprint, Limits, Memo, MuxedAccount, Operation, OperationBody,
+    Preconditions, ScAddress, ScError, ScSymbol, ScVal, SequenceNumber, SorobanResources,
+    SorobanTransactionData, SorobanTransactionDataExt, SorobanTransactionMeta,
+    SorobanTransactionMetaExt, SorobanTransactionMetaExtV1, Transaction, TransactionEnvelope,
+    TransactionExt, TransactionMeta, TransactionMetaV3, TransactionV1Envelope, Uint256, WriteXdr,
+};
+use xdr_tracer::decode_transaction;
+
+fn contract_addr(seed: u8) -> ([u8; 32], ScAddress) {
+    let bytes = [seed; 32];
+    (bytes, ScAddress::Contract(ContractId(Hash(bytes))))
+}
+
+fn sym(s: &str) -> ScVal {
+    ScVal::Symbol(ScSymbol(s.try_into().unwrap()))
+}
+
+fn diag_fn_call(contract_bytes: [u8; 32], fn_name: &str, args: Vec<ScVal>) -> DiagnosticEvent {
+    DiagnosticEvent {
+        in_successful_contract_call: true,
+        event: ContractEvent {
+            ext: ExtensionPoint::V0,
+            contract_id: Some(ContractId(Hash(contract_bytes))),
+            type_: ContractEventType::Diagnostic,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics: vec![
+                    sym("fn_call"),
+                    ScVal::Bytes(contract_bytes.to_vec().try_into().unwrap()),
+                    sym(fn_name),
+                ]
+                .try_into()
+                .unwrap(),
+                data: ScVal::Vec(Some(args.try_into().unwrap())),
+            }),
+        },
+    }
+}
+
+fn diag_fn_return(fn_name: &str, ret: ScVal) -> DiagnosticEvent {
+    DiagnosticEvent {
+        in_successful_contract_call: true,
+        event: ContractEvent {
+            ext: ExtensionPoint::V0,
+            contract_id: None,
+            type_: ContractEventType::Diagnostic,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics: vec![sym("fn_return"), sym(fn_name)].try_into().unwrap(),
+                data: ret,
+            }),
+        },
+    }
+}
+
+fn diag_cpu_metric(total_cpu: u64) -> DiagnosticEvent {
+    DiagnosticEvent {
+        in_successful_contract_call: true,
+        event: ContractEvent {
+            ext: ExtensionPoint::V0,
+            contract_id: None,
+            type_: ContractEventType::Diagnostic,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics: vec![sym("core_metrics"), sym("cpu_insn")]
+                    .try_into()
+                    .unwrap(),
+                data: ScVal::U64(total_cpu),
+            }),
+        },
+    }
+}
+
+fn diag_error(contract_bytes: [u8; 32], code: u32) -> DiagnosticEvent {
+    DiagnosticEvent {
+        in_successful_contract_call: false,
+        event: ContractEvent {
+            ext: ExtensionPoint::V0,
+            contract_id: Some(ContractId(Hash(contract_bytes))),
+            type_: ContractEventType::Diagnostic,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics: vec![sym("error"), ScVal::Error(ScError::Contract(code))]
+                    .try_into()
+                    .unwrap(),
+                data: ScVal::Error(ScError::Contract(code)),
+            }),
+        },
+    }
+}
+
+fn sample_envelope(root_addr: ScAddress) -> TransactionEnvelope {
+    let op = Operation {
+        source_account: None,
+        body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
+            host_function: HostFunction::InvokeContract(InvokeContractArgs {
+                contract_address: root_addr,
+                function_name: ScSymbol("swap".try_into().unwrap()),
+                args: vec![ScVal::U64(1000)].try_into().unwrap(),
+            }),
+            auth: vec![].try_into().unwrap(),
+        }),
+    };
+
+    let tx = Transaction {
+        source_account: MuxedAccount::Ed25519(Uint256([0; 32])),
+        fee: 5000,
+        seq_num: SequenceNumber(1),
+        cond: Preconditions::None,
+        memo: Memo::None,
+        operations: vec![op].try_into().unwrap(),
+        ext: TransactionExt::V1(SorobanTransactionData {
+            ext: SorobanTransactionDataExt::V0,
+            resources: SorobanResources {
+                footprint: LedgerFootprint {
+                    read_only: vec![].try_into().unwrap(),
+                    read_write: vec![].try_into().unwrap(),
+                },
+                instructions: 100_000,
+                disk_read_bytes: 512,
+                write_bytes: 256,
+            },
+            resource_fee: 4000,
+        }),
+    };
+
+    TransactionEnvelope::Tx(TransactionV1Envelope {
+        tx,
+        signatures: vec![].try_into().unwrap(),
+    })
+}
+
+#[test]
+fn reconstructs_multi_hop_success_with_exact_fee_attribution() {
+    let (dex_b, dex_addr) = contract_addr(1);
+    let (oracle_b, _) = contract_addr(2);
+    let (vault_b, _) = contract_addr(3);
+    let (sac_b, _) = contract_addr(4);
+
+    let env = sample_envelope(dex_addr);
+    let events = vec![
+        diag_fn_call(dex_b, "swap", vec![ScVal::U64(1000)]),
+        diag_cpu_metric(1000),
+        diag_fn_call(oracle_b, "get_price", vec![]),
+        diag_cpu_metric(3000), // oracle used 2000
+        diag_fn_return("get_price", ScVal::U64(42)),
+        diag_fn_call(vault_b, "withdraw", vec![ScVal::U64(42)]),
+        diag_cpu_metric(6000), // vault used 3000
+        diag_fn_call(sac_b, "transfer", vec![ScVal::U64(42)]),
+        diag_cpu_metric(10000), // sac used 4000
+        diag_fn_return("transfer", ScVal::Void),
+        diag_fn_return("withdraw", ScVal::Void),
+        diag_fn_return("swap", ScVal::U64(42)),
+    ];
+
+    let meta = TransactionMeta::V3(TransactionMetaV3 {
+        ext: ExtensionPoint::V0,
+        tx_changes_before: vec![].try_into().unwrap(),
+        operations: vec![].try_into().unwrap(),
+        tx_changes_after: vec![].try_into().unwrap(),
+        soroban_meta: Some(SorobanTransactionMeta {
+            ext: SorobanTransactionMetaExt::V1(SorobanTransactionMetaExtV1 {
+                ext: ExtensionPoint::V0,
+                total_non_refundable_resource_fee_charged: 3000,
+                total_refundable_resource_fee_charged: 1000,
+                rent_fee_charged: 200,
+            }),
+            events: vec![].try_into().unwrap(),
+            return_value: ScVal::U64(42),
+            diagnostic_events: events.try_into().unwrap(),
+        }),
+    });
+
+    let env_b64 = env.to_xdr_base64(Limits::none()).unwrap();
+    let meta_b64 = meta.to_xdr_base64(Limits::none()).unwrap();
+
+    let graph = decode_transaction(
+        &env_b64,
+        Some(&meta_b64),
+        None,
+        &[],
+        Some("abcdef123456"),
+        Some("testnet"),
+        Some(12345),
+    )
+    .unwrap();
+
+    assert_eq!(graph.mode, GraphMode::LiveTransaction);
+    assert!(graph.metadata.success);
+    assert_eq!(graph.nodes.len(), 4);
+    assert_eq!(graph.edges.len(), 3);
+
+    assert_eq!(graph.nodes[0].function.as_deref(), Some("swap"));
+    assert_eq!(graph.nodes[1].function.as_deref(), Some("get_price"));
+    assert_eq!(graph.nodes[2].function.as_deref(), Some("withdraw"));
+    assert_eq!(graph.nodes[3].function.as_deref(), Some("transfer"));
+
+    // Exact CPU attribution: 1000, 2000, 3000, 4000 out of 10000 -> 10%, 20%, 30%, 40% of 4000 stroops
+    assert_eq!(graph.nodes[0].fee.source, FeeAttributionSource::ExactMetrics);
+    assert_eq!(graph.nodes[0].fee.fee_stroops, Some(400));
+    assert_eq!(graph.nodes[1].fee.fee_stroops, Some(800));
+    assert_eq!(graph.nodes[2].fee.fee_stroops, Some(1200));
+    assert_eq!(graph.nodes[3].fee.fee_stroops, Some(1600));
+}
+
+#[test]
+fn pinpoints_panicked_contract_and_marks_failure_path() {
+    let (dex_b, dex_addr) = contract_addr(1);
+    let (oracle_b, _) = contract_addr(2);
+    let (vault_b, _) = contract_addr(3);
+    let (sac_b, _) = contract_addr(4);
+
+    let env = sample_envelope(dex_addr);
+    let events = vec![
+        diag_fn_call(dex_b, "swap", vec![]),
+        diag_fn_call(oracle_b, "get_price", vec![]),
+        diag_fn_return("get_price", ScVal::U64(42)),
+        diag_fn_call(vault_b, "withdraw", vec![]),
+        diag_fn_call(sac_b, "transfer", vec![]),
+        diag_error(sac_b, 10), // SAC panics with ContractError(#10), no fn_return follows
+    ];
+
+    let meta = TransactionMeta::V3(TransactionMetaV3 {
+        ext: ExtensionPoint::V0,
+        tx_changes_before: vec![].try_into().unwrap(),
+        operations: vec![].try_into().unwrap(),
+        tx_changes_after: vec![].try_into().unwrap(),
+        soroban_meta: Some(SorobanTransactionMeta {
+            ext: SorobanTransactionMetaExt::V0,
+            events: vec![].try_into().unwrap(),
+            return_value: ScVal::Void,
+            diagnostic_events: events.try_into().unwrap(),
+        }),
+    });
+
+    let env_b64 = env.to_xdr_base64(Limits::none()).unwrap();
+    let meta_b64 = meta.to_xdr_base64(Limits::none()).unwrap();
+
+    let graph = decode_transaction(&env_b64, Some(&meta_b64), None, &[], None, None, None).unwrap();
+
+    assert!(!graph.metadata.success);
+    assert_eq!(graph.nodes[0].status, NodeStatus::Failed); // dex
+    assert_eq!(graph.nodes[1].status, NodeStatus::Success); // oracle returned cleanly
+    assert_eq!(graph.nodes[2].status, NodeStatus::Failed); // vault
+    assert_eq!(graph.nodes[3].status, NodeStatus::Panicked); // sac panicked!
+    assert_eq!(graph.nodes[3].error.as_deref(), Some("ContractError(#10)"));
+
+    // Failure path: dex->vault and vault->sac are true; dex->oracle is false
+    assert!(!graph.edges[0].is_failure_path);
+    assert!(graph.edges[1].is_failure_path);
+    assert!(graph.edges[2].is_failure_path);
+}
+
+#[test]
+fn falls_back_to_authorized_envelope_when_no_meta_provided() {
+    let (_, dex_addr) = contract_addr(1);
+    let env = sample_envelope(dex_addr);
+    let env_b64 = env.to_xdr_base64(Limits::none()).unwrap();
+
+    let graph = decode_transaction(&env_b64, None, None, &[], None, None, None).unwrap();
+    assert_eq!(graph.mode, GraphMode::AuthorizedEnvelope);
+    assert_eq!(graph.nodes.len(), 1);
+    assert_eq!(graph.nodes[0].function.as_deref(), Some("swap"));
+
+    // Ensure unused ContractExecutable import warning doesn't happen
+    let _ = std::any::type_name::<ContractExecutable>();
+}

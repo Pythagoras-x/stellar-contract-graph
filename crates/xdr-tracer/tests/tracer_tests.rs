@@ -2,14 +2,17 @@ use graph_core::{FeeAttributionSource, GraphMode, NodeStatus};
 use stellar_xdr::{
     ContractCodeEntry, ContractCodeEntryExt, ContractDataDurability, ContractDataEntry,
     ContractEvent, ContractEventBody, ContractEventType, ContractEventV0, ContractExecutable,
-    ContractId, DiagnosticEvent, ExtensionPoint, Hash, HostFunction, InvokeContractArgs,
-    InvokeHostFunctionOp, LedgerEntryData, LedgerFootprint, Limits, Memo, MuxedAccount, Operation,
-    OperationBody, Preconditions, ScAddress, ScContractInstance, ScError, ScSpecEntry,
-    ScSpecFunctionInputV0, ScSpecFunctionV0, ScSpecTypeDef, ScSpecUdtErrorEnumCaseV0,
+    ContractId, DiagnosticEvent, ExtensionPoint, FeeBumpTransaction, FeeBumpTransactionEnvelope,
+    FeeBumpTransactionExt, FeeBumpTransactionInnerTx, Hash, HostFunction, InnerTransactionResult,
+    InnerTransactionResultExt, InnerTransactionResultPair, InnerTransactionResultResult,
+    InvokeContractArgs, InvokeHostFunctionOp, LedgerEntryData, LedgerFootprint, Limits, Memo,
+    MuxedAccount, Operation, OperationBody, Preconditions, ScAddress, ScContractInstance, ScError,
+    ScSpecEntry, ScSpecFunctionInputV0, ScSpecFunctionV0, ScSpecTypeDef, ScSpecUdtErrorEnumCaseV0,
     ScSpecUdtErrorEnumV0, ScSymbol, ScVal, SequenceNumber, SorobanResources,
     SorobanTransactionData, SorobanTransactionDataExt, SorobanTransactionMeta,
     SorobanTransactionMetaExt, SorobanTransactionMetaExtV1, Transaction, TransactionEnvelope,
-    TransactionExt, TransactionMeta, TransactionMetaV3, TransactionV1Envelope, Uint256, WriteXdr,
+    TransactionExt, TransactionMeta, TransactionMetaV3, TransactionMetaV4, TransactionResult,
+    TransactionResultExt, TransactionResultResult, TransactionV1Envelope, Uint256, WriteXdr,
 };
 use xdr_tracer::{
     decode_simulation, decode_transaction, enrich_graph_with_specs,
@@ -483,4 +486,105 @@ fn extracts_wasm_hash_and_code_from_ledger_entries() {
     let code_b64 = code_entry.to_xdr_base64(Limits::none()).unwrap();
     let parsed_code = extract_wasm_code_from_entry_xdr(&code_b64).unwrap();
     assert_eq!(parsed_code, Some(fake_wasm));
+}
+
+#[test]
+fn decodes_transaction_meta_v4_with_contract_events_and_fee_bump() {
+    let (dex_b, dex_addr) = contract_addr(1);
+    let (vault_b, _) = contract_addr(2);
+
+    let TransactionEnvelope::Tx(inner_v1) = sample_envelope(dex_addr) else {
+        unreachable!();
+    };
+    let fee_bump_env = TransactionEnvelope::TxFeeBump(FeeBumpTransactionEnvelope {
+        tx: FeeBumpTransaction {
+            fee_source: MuxedAccount::Ed25519(Uint256([9u8; 32])),
+            fee: 5000,
+            inner_tx: FeeBumpTransactionInnerTx::Tx(inner_v1),
+            ext: FeeBumpTransactionExt::V0,
+        },
+        signatures: vec![].try_into().unwrap(),
+    });
+
+    let contract_ev = DiagnosticEvent {
+        in_successful_contract_call: true,
+        event: ContractEvent {
+            ext: ExtensionPoint::V0,
+            contract_id: Some(ContractId(Hash(vault_b))),
+            type_: ContractEventType::Contract,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics: vec![sym("deposit"), sym("USDC")].try_into().unwrap(),
+                data: ScVal::U64(1000),
+            }),
+        },
+    };
+    let mem_ev = DiagnosticEvent {
+        in_successful_contract_call: true,
+        event: ContractEvent {
+            ext: ExtensionPoint::V0,
+            contract_id: None,
+            type_: ContractEventType::Diagnostic,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics: vec![sym("core_metrics"), sym("mem_byte")]
+                    .try_into()
+                    .unwrap(),
+                data: ScVal::U64(4096),
+            }),
+        },
+    };
+
+    let meta_v4 = TransactionMeta::V4(TransactionMetaV4 {
+        diagnostic_events: vec![
+            diag_fn_call(dex_b, "swap", vec![ScVal::U64(1000)]),
+            diag_fn_call(vault_b, "deposit", vec![]),
+            contract_ev,
+            mem_ev,
+            diag_cpu_metric(300_000),
+            diag_fn_return("deposit", ScVal::Void),
+            diag_cpu_metric(500_000),
+            diag_fn_return("swap", ScVal::Void),
+        ]
+        .try_into()
+        .unwrap(),
+        ..Default::default()
+    });
+
+    let tx_result = TransactionResult {
+        fee_charged: 3200,
+        result: TransactionResultResult::TxFeeBumpInnerSuccess(InnerTransactionResultPair {
+            transaction_hash: Hash([0u8; 32]),
+            result: InnerTransactionResult {
+                fee_charged: 3200,
+                result: InnerTransactionResultResult::TxSuccess(vec![].try_into().unwrap()),
+                ext: InnerTransactionResultExt::V0,
+            },
+        }),
+        ext: TransactionResultExt::V0,
+    };
+
+    let env_b64 = fee_bump_env.to_xdr_base64(Limits::none()).unwrap();
+    let meta_b64 = meta_v4.to_xdr_base64(Limits::none()).unwrap();
+    let res_b64 = tx_result.to_xdr_base64(Limits::none()).unwrap();
+
+    let graph = decode_transaction(
+        &env_b64,
+        Some(&meta_b64),
+        Some(&res_b64),
+        &[],
+        None,
+        Some("mainnet"),
+        Some(55_000_000),
+    )
+    .unwrap();
+
+    assert!(graph.metadata.success);
+    assert_eq!(graph.metadata.total_fee_stroops, Some(3200));
+    assert_eq!(graph.metadata.total_mem_bytes, Some(4096));
+    assert_eq!(graph.nodes.len(), 2);
+    assert_eq!(graph.nodes[1].fee.mem_bytes, Some(4096));
+    assert_eq!(graph.nodes[1].events, vec!["deposit.USDC: 1000"]);
+
+    let truncated = graph.truncate_depth(0);
+    assert_eq!(truncated.nodes.len(), 1);
+    assert!(truncated.edges.is_empty());
 }

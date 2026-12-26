@@ -20,7 +20,7 @@ Defined in `crates/graph-core/src/model.rs` and `crates/graph-core/src/analysis.
 - **`GraphNode`**: Represents either a contract invocation frame (in live/envelope mode) or a contract crate/target (in static mode). Tracks:
   - `contract_id` (StrKey `C...` or crate name) and shortened `label`
   - `function` (live) or `exported_functions` (static)
-  - `status: NodeStatus` (`Success`, `Failed`, `Panicked`, `Unresolved`)
+  - `status: NodeStatus` (`Success`, `CaughtError`, `Failed`, `Panicked`, `Unresolved`)
   - `error: Option<String>`
   - `depth: usize`
   - `kind: ContractKind` (`Contract`, `StellarAssetContract`, `Deployer`, `Account`, `Unknown`)
@@ -39,16 +39,20 @@ Defined in `crates/graph-core/src/model.rs` and `crates/graph-core/src/analysis.
    - Standard 3-color DFS cycle detection across `edges`, returning all directed cycles (used in static workspace mode).
 4. **`CallGraph::truncate_depth(max_depth)`**:
    - Filters nodes to `depth <= max_depth` and retains edges whose endpoints both remain.
+5. **`CallGraph::apply_labels(labels)`**:
+   - Overrides `node.label` for any node whose `contract_id` matches a user-provided label map.
 
 ---
 
 ## 2. `xdr-tracer` — Live Transaction & XDR Call-Tree Reconstruction
 
-Defined in `crates/xdr-tracer/src/{rpc.rs, decoder.rs, scval.rs}`.
+Defined in `crates/xdr-tracer/src/{rpc.rs, decoder.rs, scval.rs, spec.rs}`.
 
 ### Network RPC Client (`rpc.rs`)
 
-`fetch_transaction(rpc_url, tx_hash)` sends a JSON-RPC 2.0 `getTransaction` request via `ureq` and extracts `status`, `ledger`, `envelopeXdr`, `resultXdr`, `resultMetaXdr`, and `diagnosticEventsXdr`.
+- `fetch_transaction(rpc_url, tx_hash)` sends a JSON-RPC 2.0 `getTransaction` request via `ureq` and extracts `status`, `ledger`, `envelopeXdr`, `resultXdr`, `resultMetaXdr`, and `diagnosticEventsXdr`.
+- `simulate_transaction(rpc_url, envelope_b64)` sends `simulateTransaction` for pre-flight tracing of unsigned/unsubmitted envelopes.
+- `fetch_contract_wasm` / `fetch_specs_for_graph` query `getLedgerEntries` (`ContractData` instance -> `wasm_hash` -> `ContractCode`) to pull deployed `.wasm` bytecode for SEP-0048 spec enrichment.
 
 Preset network endpoints:
 
@@ -71,8 +75,11 @@ Preset network endpoints:
      - `error` / `ScVal::Error`: Marks the active frame as `NodeStatus::Panicked` with a formatted error (`ContractError(#N)`, `WasmVmError(...)`, etc.).
      - `ContractEventType::Contract`: Attaches a concise event summary to the active frame's `events` list.
    - Any frames still remaining on `call_stack` at the end of the event stream never returned: the deepest frame is marked `NodeStatus::Panicked` and its unreturned ancestors are marked `NodeStatus::Failed`.
+   - If the stack unwound cleanly and the transaction succeeded (`TxSuccess`), any sub-frame that emitted an error is upgraded to `NodeStatus::CaughtError` (e.g., `env.try_invoke_contract`).
 2. **Fallback path (`SorobanAuthorizedInvocation`)**:
    - When no `DiagnosticEvent`s are present (e.g., an unsigned `TransactionEnvelope` passed via `--xdr` without `--meta-xdr`), `reconstruct_from_invoke_ops` walks `InvokeHostFunctionOp.auth` (`sub_invocations`) to build the authorized call tree (`GraphMode::AuthorizedEnvelope`).
+3. **SEP-0048 Spec Enrichment (`spec.rs`)**:
+   - Parses `contractspecv0` custom sections from `.wasm` binaries (`ScSpecEntry::FunctionV0` and `ScSpecEntry::UdtErrorEnumV0`) to attach parameter names to `args_preview` and resolve `ContractError(#N)` codes to named variants.
 
 ---
 
@@ -86,7 +93,7 @@ Defined in `crates/static-analyzer/src/analyzer.rs`.
 2. **AST Parsing (`syn::visit::Visit`)**: Walks `src/**/*.rs` in each Soroban crate with `proc-macro2` `span-locations` enabled to record exact `file:line` call sites:
    - `#[contract]` structs and `#[contractimpl]` public methods (`exported_functions`).
    - `soroban_sdk::contractimport!(file = "...")` macros to map imported module/client names to target crate names.
-   - Local client bindings (`let client = OracleClient::new(&env, &id);` + `client.method(...)`) and inline `Client::new(...).method(...)` calls.
+   - Local client bindings (`let client = OracleClient::new(&env, &id);` + `client.method(...)`), function-parameter clients (`fn helper(c: &OracleClient)`), struct-field clients (`self.oracle.method(...)`), and inline `Client::new(...).method(...)` calls.
    - Direct `env.invoke_contract(...)` / `env.try_invoke_contract(...)` calls, extracting literal `Symbol::new` / `symbol_short!` function names.
    - Stellar Asset Contract clients (`token::Client`, `StellarAssetClient`, `TokenClient`).
 3. **Depth & Cycle Analysis**: Assigns node `depth` via BFS from root contracts and emits warnings for any directed dependency cycles.
@@ -101,4 +108,4 @@ Defined in `crates/renderers/src/{lib.rs, layout.rs, mermaid.rs, dot.rs, svg.rs,
   - Groups nodes by `depth`, runs a barycenter ordering pass across layers to reduce edge crossings, and computes node coordinates and cubic Bezier edge control points for both `TopDown` and `LeftRight` orientations—requiring no external Graphviz `dot` binary for SVG or HTML output.
 - **SVG (`svg.rs`) & Interactive HTML (`html.rs`)**:
   - Renders dark-mode vector cards with status accent bars (emerald = success, blue = SAC, amber = unresolved, red = panicked/failed), fee-share progress bars, sequence-numbered Bezier edges, and `<title>` hover tooltips.
-  - HTML mode wraps the SVG in a self-contained viewer with mouse-wheel zoom, drag-to-pan, and a click-to-inspect side panel populated from embedded `CallGraph` JSON.
+  - HTML mode wraps the SVG in a self-contained viewer with mouse-wheel zoom, drag-to-pan, live node search/filter, a clickable Execution Timeline, SVG/JSON download buttons, and a click-to-inspect side panel populated from embedded `CallGraph` JSON.

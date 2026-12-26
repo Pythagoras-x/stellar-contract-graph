@@ -171,10 +171,10 @@ See [docs/cli-reference.md](docs/cli-reference.md) for the full CLI manual, stre
 
 | Format | Best For | External Dependencies | Highlights |
 | :--- | :--- | :--- | :--- |
-| `mermaid` | GitHub/GitLab Markdown, Notion, PRs | None | Status classes (`ok`, `sac`, `err`, `panic`, `unresolved`) + failure `linkStyle` |
+| `mermaid` | GitHub/GitLab Markdown, Notion, PRs | None | Status classes (`ok`, `sac`, `caught`, `err`, `panic`, `unresolved`) + failure `linkStyle` |
 | `dot` | Graphviz pipelines (`dot -Tpng`, `dot -Tpdf`) | Graphviz (optional) | Dark-mode `digraph` with HTML-like node tables |
 | `svg` | Vector diagrams, docs, VS Code preview | None | Built-in layered DAG layout, fee progress bars, hover `<title>` tooltips |
-| `html` | Interactive debugging | None | Self-contained pan/zoom viewer + click-to-inspect node details panel |
+| `html` | Interactive debugging | None | Self-contained pan/zoom viewer, node search, Execution Timeline, SVG/JSON export, and inspector panel |
 | `json` | CI tooling, custom dashboards, scripts | None | Structured `CallGraph` IR |
 
 ---
@@ -192,7 +192,9 @@ stellar-contract-graph/
 ├── docs/
 │   ├── architecture.md      # Technical internals & algorithms
 │   └── cli-reference.md     # Full CLI manual
-├── .github/workflows/ci.yml # Format, Clippy, and Workspace Test CI
+├── .github/workflows/
+│   ├── ci.yml               # Format, Clippy, and Workspace Test CI
+│   └── release.yml          # Tagged multi-platform binary release builds
 ├── Cargo.toml
 ├── LICENSE-APACHE
 ├── LICENSE-MIT

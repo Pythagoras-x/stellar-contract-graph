@@ -3,6 +3,12 @@ name = "stellar-contract-graph"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+description.workspace = true
 
 [[bin]]
 name = "stellar-contract-graph"

@@ -160,6 +160,7 @@ Commands:
 | `--label <ID=NAME>` | | — | Map a contract ID to a human-readable label (repeatable) |
 | `--labels <FILE>` | | — | JSON or TOML file mapping contract IDs to labels |
 | `--wasm <ID=PATH>` | | — | Enrich contract arguments & errors from a `.wasm` SEP-0048 spec (repeatable) |
+| `--fetch-specs` | | `false` | Auto-fetch deployed WASM SEP-0048 specs from Soroban RPC |
 | `--strict-cycles` | | `false` | Exit with code `1` if dependency cycles are detected |
 
 See [docs/cli-reference.md](docs/cli-reference.md) for the full CLI manual, stream semantics, and exit codes.

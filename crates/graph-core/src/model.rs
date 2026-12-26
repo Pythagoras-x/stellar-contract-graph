@@ -17,6 +17,8 @@ pub enum GraphMode {
 #[serde(rename_all = "snake_case")]
 pub enum NodeStatus {
     Success,
+    /// Sub-invocation failed/reverted, but the caller caught it (e.g. `try_invoke_contract`).
+    CaughtError,
     Failed,
     Panicked,
     Unresolved,

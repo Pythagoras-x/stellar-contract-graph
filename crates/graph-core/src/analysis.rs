@@ -133,6 +133,18 @@ impl CallGraph {
         cycles
     }
 
+    /// Applies human-readable labels to nodes matching `contract_id`.
+    pub fn apply_labels(&mut self, labels: &HashMap<String, String>) {
+        if labels.is_empty() {
+            return;
+        }
+        for node in &mut self.nodes {
+            if let Some(name) = labels.get(&node.contract_id) {
+                node.label = name.clone();
+            }
+        }
+    }
+
     /// Returns a copy of the graph truncated to nodes with `depth <= max_depth`.
     pub fn truncate_depth(&self, max_depth: usize) -> CallGraph {
         let kept_nodes: Vec<GraphNode> = self
@@ -287,5 +299,15 @@ mod tests {
         let cycles = g.detect_cycles();
         assert_eq!(cycles.len(), 1);
         assert_eq!(cycles[0], vec!["a", "b", "a"]);
+    }
+
+    #[test]
+    fn apply_labels_overrides_matching_contract_ids() {
+        let mut g = CallGraph::new(GraphMode::LiveTransaction, "test");
+        g.nodes = vec![make_node("DEX123", 0, NodeStatus::Success, None)];
+        let mut labels = HashMap::new();
+        labels.insert("CDEX123".to_string(), "Soroswap Router".to_string());
+        g.apply_labels(&labels);
+        assert_eq!(g.nodes[0].label, "Soroswap Router");
     }
 }

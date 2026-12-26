@@ -13,6 +13,7 @@ use stellar_xdr::{
 };
 use thiserror::Error;
 
+use crate::rpc::RpcSimulateResponse;
 use crate::scval::{
     format_sc_error, format_scval_preview, sc_address_to_string, scval_to_contract_id,
     scval_to_symbol,
@@ -84,6 +85,64 @@ pub fn decode_transaction(
     )
 }
 
+/// Decodes a `simulateTransaction` RPC response alongside its `TransactionEnvelope` XDR.
+pub fn decode_simulation(
+    envelope_b64: &str,
+    sim: &RpcSimulateResponse,
+    network: Option<&str>,
+) -> Result<CallGraph, TracerError> {
+    let mut graph = decode_transaction(
+        envelope_b64,
+        None,
+        None,
+        &sim.events,
+        None,
+        network,
+        sim.latest_ledger,
+    )?;
+
+    graph.title = match sim.latest_ledger {
+        Some(l) => format!("Simulated Transaction (Ledger {l})"),
+        None => "Simulated Transaction Call Graph".to_string(),
+    };
+
+    if let Some(fee) = sim
+        .min_resource_fee
+        .as_deref()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        graph.metadata.resource_fee_stroops = Some(fee);
+    }
+
+    if let Some(cost) = &sim.cost {
+        if let Some(cpu) = cost
+            .cpu_insns
+            .as_deref()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            graph.metadata.total_cpu_insns = Some(cpu);
+        }
+        if let Some(mem) = cost
+            .mem_bytes
+            .as_deref()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            graph.metadata.total_mem_bytes = Some(mem);
+        }
+    }
+
+    if let Some(err) = &sim.error {
+        graph.metadata.success = false;
+        if graph.metadata.failure_summary.is_none() {
+            graph.metadata.failure_summary = Some(err.clone());
+        }
+    }
+
+    graph.mark_failure_path();
+    graph.attribute_fees();
+    Ok(graph)
+}
+
 pub fn build_graph_from_xdr(
     envelope: &TransactionEnvelope,
     meta: Option<&TransactionMeta>,
@@ -119,19 +178,23 @@ pub fn build_graph_from_xdr(
     }
 
     // 2. Extract TransactionResult status & actual fee charged
-    if let Some(res) = tx_result {
+    let tx_result_success = if let Some(res) = tx_result {
         graph.metadata.total_fee_stroops = Some(res.fee_charged.max(0) as u64);
         match &res.result {
             TransactionResultResult::TxSuccess(_)
             | TransactionResultResult::TxFeeBumpInnerSuccess(_) => {
                 graph.metadata.success = true;
+                Some(true)
             }
             other => {
                 graph.metadata.success = false;
                 graph.metadata.failure_summary = Some(format!("{other:?}"));
+                Some(false)
             }
         }
-    }
+    } else {
+        None
+    };
 
     // 3. Extract DiagnosticEvents & fee meta from TransactionMeta
     let mut diag_events: Vec<DiagnosticEvent> = Vec::new();
@@ -144,7 +207,7 @@ pub fn build_graph_from_xdr(
 
     // 4. Reconstruct call tree from DiagnosticEvents if present
     if !diag_events.is_empty() {
-        reconstruct_from_diagnostic_events(&diag_events, &mut graph);
+        reconstruct_from_diagnostic_events(&diag_events, tx_result_success, &mut graph);
     }
 
     // 5. Fallback to AuthorizedEnvelope tree if DiagnosticEvents yielded no nodes
@@ -235,7 +298,11 @@ fn apply_soroban_meta_ext(ext: &SorobanTransactionMetaExt, graph: &mut CallGraph
     }
 }
 
-fn reconstruct_from_diagnostic_events(events: &[DiagnosticEvent], graph: &mut CallGraph) {
+fn reconstruct_from_diagnostic_events(
+    events: &[DiagnosticEvent],
+    tx_result_success: Option<bool>,
+    graph: &mut CallGraph,
+) {
     let mut call_stack: Vec<usize> = Vec::new(); // indices into graph.nodes
     let mut next_seq: usize = 1;
     let mut last_cpu_total: u64 = 0;
@@ -316,7 +383,16 @@ fn reconstruct_from_diagnostic_events(events: &[DiagnosticEvent], graph: &mut Ca
                 }
                 Some("fn_return") => {
                     if let Some(frame_idx) = call_stack.pop() {
-                        if !matches!(&body.data, ScVal::Void) {
+                        if let ScVal::Error(err) = &body.data {
+                            let err_msg = format_sc_error(err);
+                            graph.nodes[frame_idx].status = NodeStatus::Panicked;
+                            if graph.nodes[frame_idx].error.is_none() {
+                                graph.nodes[frame_idx].error = Some(err_msg.clone());
+                            }
+                            if graph.metadata.failure_summary.is_none() {
+                                graph.metadata.failure_summary = Some(err_msg);
+                            }
+                        } else if !matches!(&body.data, ScVal::Void) {
                             graph.nodes[frame_idx].return_preview =
                                 Some(format_scval_preview(&body.data, 48));
                         }
@@ -406,6 +482,20 @@ fn reconstruct_from_diagnostic_events(events: &[DiagnosticEvent], graph: &mut Ca
             } else if !graph.nodes[idx].status.is_error() {
                 graph.nodes[idx].status = NodeStatus::Failed;
             }
+        }
+    } else if tx_result_success != Some(false) {
+        // Call stack unwound cleanly and the transaction did not fail: any error inside a
+        // sub-frame was caught by its caller (e.g., `env.try_invoke_contract`).
+        let mut saw_caught = false;
+        for node in &mut graph.nodes {
+            if node.status.is_error() {
+                node.status = NodeStatus::CaughtError;
+                saw_caught = true;
+            }
+        }
+        if saw_caught {
+            graph.metadata.success = true;
+            graph.metadata.failure_summary = None;
         }
     }
 }

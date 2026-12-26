@@ -57,9 +57,28 @@ pub struct RpcTransactionResponse {
     pub diagnostic_events_xdr: Vec<String>,
 }
 
+/// Relevant fields from Soroban RPC `simulateTransaction` response.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RpcSimulateResponse {
+    pub latest_ledger: Option<u32>,
+    #[serde(default)]
+    pub events: Vec<String>,
+    pub error: Option<String>,
+    pub min_resource_fee: Option<String>,
+    pub cost: Option<RpcSimulateCost>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RpcSimulateCost {
+    pub cpu_insns: Option<String>,
+    pub mem_bytes: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
-struct JsonRpcEnvelope {
-    result: Option<RpcTransactionResponse>,
+struct JsonRpcEnvelope<T> {
+    result: Option<T>,
     error: Option<JsonRpcError>,
 }
 
@@ -83,12 +102,42 @@ pub fn fetch_transaction(
         }
     });
 
+    let result: RpcTransactionResponse = send_rpc_request(rpc_url, body)?;
+
+    if result.status == "NOT_FOUND" {
+        return Err(TracerError::NotFound(tx_hash.to_string()));
+    }
+
+    Ok(result)
+}
+
+/// Simulates an unsigned or unsubmitted `TransactionEnvelope` via Soroban RPC `simulateTransaction`.
+pub fn simulate_transaction(
+    rpc_url: &str,
+    envelope_b64: &str,
+) -> Result<RpcSimulateResponse, TracerError> {
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "simulateTransaction",
+        "params": {
+            "transaction": envelope_b64.trim()
+        }
+    });
+
+    send_rpc_request(rpc_url, body)
+}
+
+fn send_rpc_request<T: for<'de> Deserialize<'de>>(
+    rpc_url: &str,
+    body: serde_json::Value,
+) -> Result<T, TracerError> {
     let resp = ureq::post(rpc_url)
         .set("Content-Type", "application/json")
         .send_json(body)
         .map_err(|e| TracerError::Rpc(format!("HTTP request to {rpc_url} failed: {e}")))?;
 
-    let parsed: JsonRpcEnvelope = resp
+    let parsed: JsonRpcEnvelope<T> = resp
         .into_json()
         .map_err(|e| TracerError::Rpc(format!("Failed to parse RPC JSON response: {e}")))?;
 
@@ -99,13 +148,7 @@ pub fn fetch_transaction(
         )));
     }
 
-    let result = parsed
+    parsed
         .result
-        .ok_or_else(|| TracerError::Rpc("RPC response missing `result` field".to_string()))?;
-
-    if result.status == "NOT_FOUND" {
-        return Err(TracerError::NotFound(tx_hash.to_string()));
-    }
-
-    Ok(result)
+        .ok_or_else(|| TracerError::Rpc("RPC response missing `result` field".to_string()))
 }

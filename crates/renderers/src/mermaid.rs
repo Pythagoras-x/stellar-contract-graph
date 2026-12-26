@@ -92,6 +92,10 @@ pub fn render_mermaid(graph: &CallGraph, opts: &RenderOptions) -> String {
     );
     let _ = writeln!(
         out,
+        "    classDef caught fill:#fff7ed,stroke:#f97316,color:#9a3412,stroke-width:2px,stroke-dasharray: 4 3;"
+    );
+    let _ = writeln!(
+        out,
         "    classDef unresolved fill:#fffbeb,stroke:#f59e0b,color:#92400e,stroke-dasharray: 5 5;"
     );
 
@@ -99,6 +103,7 @@ pub fn render_mermaid(graph: &CallGraph, opts: &RenderOptions) -> String {
         let cls = match node.status {
             NodeStatus::Panicked => "panic",
             NodeStatus::Failed => "err",
+            NodeStatus::CaughtError => "caught",
             NodeStatus::Unresolved => "unresolved",
             NodeStatus::Success => {
                 if node.kind == ContractKind::StellarAssetContract {

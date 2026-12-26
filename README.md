@@ -156,6 +156,10 @@ Commands:
 | `--max-depth <N>` | | — | Truncate graph to nodes with `depth <= N` |
 | `--no-fees` | | `false` | Hide fee/CPU attribution on nodes |
 | `--no-args` | | `false` | Hide argument previews on nodes |
+| `--simulate` | | `false` | Simulate `--xdr` via Soroban RPC `simulateTransaction` |
+| `--label <ID=NAME>` | | — | Map a contract ID to a human-readable label (repeatable) |
+| `--labels <FILE>` | | — | JSON or TOML file mapping contract IDs to labels |
+| `--wasm <ID=PATH>` | | — | Enrich contract arguments & errors from a `.wasm` SEP-0048 spec (repeatable) |
 | `--strict-cycles` | | `false` | Exit with code `1` if dependency cycles are detected |
 
 See [docs/cli-reference.md](docs/cli-reference.md) for the full CLI manual, stream semantics, and exit codes.
@@ -221,9 +225,10 @@ cargo test --workspace
 - [x] `SorobanAuthorizedInvocation` envelope fallback
 - [x] Cargo workspace static analyzer (`contractimport!`, `Client::new`, `invoke_contract`, SAC)
 - [x] Mermaid, DOT, built-in SVG, interactive HTML, and JSON renderers
+- [x] Caught-error annotations for `env.try_invoke_contract` frames
+- [x] WASM custom-section (`SEP-0048`) contract spec enrichment for argument & error-enum names
+- [x] Pre-flight `simulateTransaction` RPC tracing & custom contract label maps
 - [ ] Publish `stellar-contract-graph` to `crates.io`
-- [ ] Caught-error annotations for `env.try_invoke_contract` frames
-- [ ] WASM custom-section (`SEP-0048`) contract spec enrichment for human-readable argument names
 
 ---
 

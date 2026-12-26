@@ -127,6 +127,7 @@ pub fn render_svg(graph: &CallGraph, opts: &RenderOptions) -> String {
         let (accent, bg, border) = match node.status {
             NodeStatus::Panicked => ("#ef4444", "#2a1215", "#ef4444"),
             NodeStatus::Failed => ("#f87171", "#221318", "#f87171"),
+            NodeStatus::CaughtError => ("#f97316", "#27170e", "#f97316"),
             NodeStatus::Unresolved => ("#f59e0b", "#231c10", "#f59e0b"),
             NodeStatus::Success => {
                 if node.kind == ContractKind::StellarAssetContract {

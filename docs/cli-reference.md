@@ -86,6 +86,10 @@ stellar-contract-graph workspace . --strict-cycles --format json
 | `--max-depth <N>` | | | Include only nodes with call depth `<= N` |
 | `--no-fees` | | `false` | Omit fee/CPU attribution labels on nodes |
 | `--no-args` | | `false` | Omit argument previews on nodes |
+| `--simulate` | | `false` | Simulate `--xdr` via Soroban RPC `simulateTransaction` |
+| `--label <ID=NAME>` | | | Map a contract ID to a human-readable label (repeatable) |
+| `--labels <FILE>` | | | Path to JSON or TOML contract label map |
+| `--wasm <ID=PATH>` | | | Enrich contract arguments & errors from a `.wasm` SEP-0048 spec (repeatable) |
 | `--strict-cycles` | | `false` | Exit with non-zero code if dependency cycles are detected |
 | `--help` | `-h` | | Print help |
 | `--version` | `-V` | | Print version |

@@ -154,3 +154,78 @@ impl VaultContract {
         e.from == "dex" && e.function == "deposit" && e.call_kind == CallKind::InvokeContract
     }));
 }
+
+#[test]
+fn resolves_client_passed_as_function_param() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"contracts/router\", \"contracts/pool\"]\n",
+    )
+    .unwrap();
+
+    let router_src = root.join("contracts/router/src");
+    fs::create_dir_all(&router_src).unwrap();
+    fs::write(
+        root.join("contracts/router/Cargo.toml"),
+        "[package]\nname = \"router\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nsoroban-sdk = \"22.0.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        router_src.join("lib.rs"),
+        r#"
+use soroban_sdk::{contract, contractimpl, Address, Env};
+
+mod pool_client {
+    soroban_sdk::contractimport!(file = "../pool/target/wasm32-unknown-unknown/release/pool.wasm");
+}
+
+#[contract]
+pub struct Router;
+
+fn call_pool(pool: &pool_client::Client, amount: i128) {
+    pool.deposit(&amount);
+}
+
+#[contractimpl]
+impl Router {
+    pub fn route(env: Env, pool_id: Address, amount: i128) {
+        let client = pool_client::Client::new(&env, &pool_id);
+        call_pool(&client, amount);
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let pool_src = root.join("contracts/pool/src");
+    fs::create_dir_all(&pool_src).unwrap();
+    fs::write(
+        root.join("contracts/pool/Cargo.toml"),
+        "[package]\nname = \"pool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nsoroban-sdk = \"22.0.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pool_src.join("lib.rs"),
+        r#"
+use soroban_sdk::{contract, contractimpl, Env};
+
+#[contract]
+pub struct Pool;
+
+#[contractimpl]
+impl Pool {
+    pub fn deposit(_env: Env, _amount: i128) {}
+}
+"#,
+    )
+    .unwrap();
+
+    let graph = analyze_workspace(root).unwrap();
+    assert!(graph
+        .edges
+        .iter()
+        .any(|e| e.from == "router" && e.to == "pool" && e.function == "deposit"));
+}

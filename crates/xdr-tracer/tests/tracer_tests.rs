@@ -3,12 +3,16 @@ use stellar_xdr::{
     ContractEvent, ContractEventBody, ContractEventType, ContractEventV0, ContractExecutable,
     ContractId, DiagnosticEvent, ExtensionPoint, Hash, HostFunction, InvokeContractArgs,
     InvokeHostFunctionOp, LedgerFootprint, Limits, Memo, MuxedAccount, Operation, OperationBody,
-    Preconditions, ScAddress, ScError, ScSymbol, ScVal, SequenceNumber, SorobanResources,
-    SorobanTransactionData, SorobanTransactionDataExt, SorobanTransactionMeta,
+    Preconditions, ScAddress, ScError, ScSpecEntry, ScSpecFunctionInputV0, ScSpecFunctionV0,
+    ScSpecTypeDef, ScSpecUdtErrorEnumCaseV0, ScSpecUdtErrorEnumV0, ScSymbol, ScVal, SequenceNumber,
+    SorobanResources, SorobanTransactionData, SorobanTransactionDataExt, SorobanTransactionMeta,
     SorobanTransactionMetaExt, SorobanTransactionMetaExtV1, Transaction, TransactionEnvelope,
     TransactionExt, TransactionMeta, TransactionMetaV3, TransactionV1Envelope, Uint256, WriteXdr,
 };
-use xdr_tracer::decode_transaction;
+use xdr_tracer::{
+    decode_simulation, decode_transaction, enrich_graph_with_specs, parse_wasm_contract_spec,
+    RpcSimulateCost, RpcSimulateResponse,
+};
 
 fn contract_addr(seed: u8) -> ([u8; 32], ScAddress) {
     let bytes = [seed; 32];
@@ -267,4 +271,184 @@ fn falls_back_to_authorized_envelope_when_no_meta_provided() {
 
     // Ensure unused ContractExecutable import warning doesn't happen
     let _ = std::any::type_name::<ContractExecutable>();
+}
+
+#[test]
+fn handles_try_invoke_contract_caught_error() {
+    let (dex_b, dex_addr) = contract_addr(1);
+    let (oracle_b, _) = contract_addr(2);
+
+    let env = sample_envelope(dex_addr);
+    let events = vec![
+        diag_fn_call(dex_b, "swap", vec![ScVal::U64(1000)]),
+        diag_fn_call(oracle_b, "get_price", vec![]),
+        diag_error(oracle_b, 7),
+        diag_fn_return("get_price", ScVal::Error(ScError::Contract(7))),
+        diag_fn_return("swap", ScVal::U64(42)),
+    ];
+
+    let meta = TransactionMeta::V3(TransactionMetaV3 {
+        ext: ExtensionPoint::V0,
+        tx_changes_before: vec![].try_into().unwrap(),
+        operations: vec![].try_into().unwrap(),
+        tx_changes_after: vec![].try_into().unwrap(),
+        soroban_meta: Some(SorobanTransactionMeta {
+            ext: SorobanTransactionMetaExt::V0,
+            events: vec![].try_into().unwrap(),
+            return_value: ScVal::U64(42),
+            diagnostic_events: events.try_into().unwrap(),
+        }),
+    });
+
+    let env_b64 = env.to_xdr_base64(Limits::none()).unwrap();
+    let meta_b64 = meta.to_xdr_base64(Limits::none()).unwrap();
+
+    let graph = decode_transaction(&env_b64, Some(&meta_b64), None, &[], None, None, None).unwrap();
+
+    assert!(graph.metadata.success);
+    assert!(graph.metadata.failure_summary.is_none());
+    assert_eq!(graph.nodes[0].status, NodeStatus::Success);
+    assert_eq!(graph.nodes[1].status, NodeStatus::CaughtError);
+    assert_eq!(graph.nodes[1].error.as_deref(), Some("ContractError(#7)"));
+    assert!(!graph.edges[0].is_failure_path);
+}
+
+#[test]
+fn enriches_graph_from_wasm_contract_spec() {
+    let (dex_b, dex_addr) = contract_addr(1);
+    let env = sample_envelope(dex_addr);
+    let events = vec![
+        diag_fn_call(
+            dex_b,
+            "swap",
+            vec![
+                ScVal::U64(1000),
+                ScVal::Symbol(ScSymbol("USDC".try_into().unwrap())),
+            ],
+        ),
+        diag_error(dex_b, 10),
+    ];
+
+    let meta = TransactionMeta::V3(TransactionMetaV3 {
+        ext: ExtensionPoint::V0,
+        tx_changes_before: vec![].try_into().unwrap(),
+        operations: vec![].try_into().unwrap(),
+        tx_changes_after: vec![].try_into().unwrap(),
+        soroban_meta: Some(SorobanTransactionMeta {
+            ext: SorobanTransactionMetaExt::V0,
+            events: vec![].try_into().unwrap(),
+            return_value: ScVal::Void,
+            diagnostic_events: events.try_into().unwrap(),
+        }),
+    });
+
+    let env_b64 = env.to_xdr_base64(Limits::none()).unwrap();
+    let meta_b64 = meta.to_xdr_base64(Limits::none()).unwrap();
+    let mut graph =
+        decode_transaction(&env_b64, Some(&meta_b64), None, &[], None, None, None).unwrap();
+
+    // Build a minimal valid WASM binary with a `contractspecv0` custom section
+    let fn_entry = ScSpecEntry::FunctionV0(ScSpecFunctionV0 {
+        doc: Default::default(),
+        name: ScSymbol("swap".try_into().unwrap()),
+        inputs: vec![
+            ScSpecFunctionInputV0 {
+                doc: Default::default(),
+                name: "amount".try_into().unwrap(),
+                type_: ScSpecTypeDef::U64,
+            },
+            ScSpecFunctionInputV0 {
+                doc: Default::default(),
+                name: "token".try_into().unwrap(),
+                type_: ScSpecTypeDef::Symbol,
+            },
+        ]
+        .try_into()
+        .unwrap(),
+        outputs: vec![].try_into().unwrap(),
+    });
+    let err_entry = ScSpecEntry::UdtErrorEnumV0(ScSpecUdtErrorEnumV0 {
+        doc: Default::default(),
+        lib: Default::default(),
+        name: "Error".try_into().unwrap(),
+        cases: vec![ScSpecUdtErrorEnumCaseV0 {
+            doc: Default::default(),
+            name: "InsufficientBalance".try_into().unwrap(),
+            value: 10,
+        }]
+        .try_into()
+        .unwrap(),
+    });
+
+    let mut spec_xdr = fn_entry.to_xdr(Limits::none()).unwrap();
+    spec_xdr.extend(err_entry.to_xdr(Limits::none()).unwrap());
+
+    let sec_name = b"contractspecv0";
+    let mut section_payload = vec![sec_name.len() as u8];
+    section_payload.extend_from_slice(sec_name);
+    section_payload.extend_from_slice(&spec_xdr);
+
+    let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+    wasm.push(0); // custom section id
+    let mut rem = section_payload.len();
+    loop {
+        let mut byte = (rem & 0x7f) as u8;
+        rem >>= 7;
+        if rem != 0 {
+            byte |= 0x80;
+        }
+        wasm.push(byte);
+        if rem == 0 {
+            break;
+        }
+    }
+    wasm.extend_from_slice(&section_payload);
+
+    let spec = parse_wasm_contract_spec(&wasm).unwrap();
+    let mut specs = std::collections::HashMap::new();
+    specs.insert(graph.nodes[0].contract_id.clone(), spec);
+
+    enrich_graph_with_specs(&mut graph, &specs);
+
+    assert_eq!(
+        graph.nodes[0].args_preview.as_deref(),
+        Some("[amount=1000, token=USDC]")
+    );
+    assert_eq!(
+        graph.nodes[0].error.as_deref(),
+        Some("ContractError(#10: InsufficientBalance)")
+    );
+}
+
+#[test]
+fn decodes_simulate_transaction_response() {
+    let (dex_b, dex_addr) = contract_addr(1);
+    let env = sample_envelope(dex_addr);
+    let env_b64 = env.to_xdr_base64(Limits::none()).unwrap();
+
+    let ev_b64 = diag_fn_call(dex_b, "swap", vec![ScVal::U64(500)])
+        .to_xdr_base64(Limits::none())
+        .unwrap();
+    let ret_b64 = diag_fn_return("swap", ScVal::Void)
+        .to_xdr_base64(Limits::none())
+        .unwrap();
+
+    let sim = RpcSimulateResponse {
+        latest_ledger: Some(12345),
+        events: vec![ev_b64, ret_b64],
+        error: None,
+        min_resource_fee: Some("2500".to_string()),
+        cost: Some(RpcSimulateCost {
+            cpu_insns: Some("400000".to_string()),
+            mem_bytes: Some("1024".to_string()),
+        }),
+    };
+
+    let graph = decode_simulation(&env_b64, &sim, Some("testnet")).unwrap();
+    assert_eq!(graph.mode, GraphMode::LiveTransaction);
+    assert!(graph.metadata.success);
+    assert_eq!(graph.metadata.ledger, Some(12345));
+    assert_eq!(graph.metadata.resource_fee_stroops, Some(2500));
+    assert_eq!(graph.metadata.total_cpu_insns, Some(400_000));
+    assert_eq!(graph.nodes[0].fee.fee_stroops, Some(2500));
 }

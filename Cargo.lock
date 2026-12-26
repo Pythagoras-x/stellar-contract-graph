@@ -1265,7 +1265,9 @@ dependencies = [
  "colored",
  "graph-core",
  "renderers",
+ "serde_json",
  "static-analyzer",
+ "toml",
  "xdr-tracer",
 ]
 

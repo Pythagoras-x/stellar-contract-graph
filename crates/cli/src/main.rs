@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
@@ -6,7 +7,10 @@ use colored::Colorize;
 use graph_core::CallGraph;
 use renderers::{render, LayoutDirection, OutputFormat, RenderOptions};
 use static_analyzer::analyze_workspace;
-use xdr_tracer::{decode_transaction, fetch_transaction, Network};
+use xdr_tracer::{
+    decode_simulation, decode_transaction, enrich_graph_with_specs, fetch_transaction,
+    load_wasm_spec, simulate_transaction, ContractSpec, Network,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -70,6 +74,22 @@ struct Cli {
     #[arg(long)]
     no_args: bool,
 
+    /// Simulate an unsigned/unsubmitted --xdr envelope via Soroban RPC simulateTransaction
+    #[arg(long)]
+    simulate: bool,
+
+    /// Map a contract ID to a human-readable label (e.g. C...=SoroswapRouter); repeatable
+    #[arg(long = "label", value_name = "ID=NAME")]
+    labels_inline: Vec<String>,
+
+    /// Path to a JSON or TOML file mapping contract IDs to human-readable labels
+    #[arg(long = "labels", value_name = "FILE")]
+    labels_file: Option<PathBuf>,
+
+    /// Enrich a contract's arguments/errors from a compiled .wasm SEP-0048 spec (e.g. C...=path/to/contract.wasm)
+    #[arg(long = "wasm", value_name = "ID=PATH")]
+    wasm_specs: Vec<String>,
+
     /// Exit with non-zero status if dependency cycles are detected (workspace mode)
     #[arg(long)]
     strict_cycles: bool,
@@ -87,6 +107,9 @@ enum Commands {
         meta_xdr: Option<String>,
         #[arg(long)]
         result_xdr: Option<String>,
+        /// Simulate the --xdr envelope via Soroban RPC before rendering
+        #[arg(long)]
+        simulate: bool,
     },
     /// Statically analyze cross-contract calls in a Soroban Cargo workspace
     Workspace {
@@ -141,6 +164,7 @@ fn main() -> Result<()> {
             xdr,
             meta_xdr,
             result_xdr,
+            simulate,
         }) => resolve_tx_graph(
             hash.as_deref().or(cli.tx.as_deref()),
             xdr.as_deref().or(cli.xdr.as_deref()),
@@ -148,6 +172,7 @@ fn main() -> Result<()> {
             result_xdr.as_deref().or(cli.result_xdr.as_deref()),
             &cli.network,
             cli.rpc_url.as_deref(),
+            *simulate || cli.simulate,
         )?,
         Some(Commands::Workspace { path }) => analyze_workspace(path)
             .with_context(|| format!("Failed to analyze workspace at {}", path.display()))?,
@@ -160,6 +185,7 @@ fn main() -> Result<()> {
                     cli.result_xdr.as_deref(),
                     &cli.network,
                     cli.rpc_url.as_deref(),
+                    cli.simulate,
                 )?
             } else if let Some(manifest) = &cli.manifest_path {
                 analyze_workspace(manifest).with_context(|| {
@@ -172,6 +198,12 @@ fn main() -> Result<()> {
             }
         }
     };
+
+    let labels = load_labels(cli.labels_file.as_deref(), &cli.labels_inline)?;
+    graph.apply_labels(&labels);
+
+    let specs = load_specs(&cli.wasm_specs)?;
+    enrich_graph_with_specs(&mut graph, &specs);
 
     if let Some(max_d) = cli.max_depth {
         graph = graph.truncate_depth(max_d);
@@ -240,8 +272,23 @@ fn resolve_tx_graph(
     result_xdr: Option<&str>,
     network_name: &str,
     rpc_url_override: Option<&str>,
+    simulate: bool,
 ) -> Result<CallGraph> {
+    let net = Network::from_name(network_name);
+    let rpc_url = rpc_url_override.unwrap_or_else(|| net.rpc_url());
+
     if let Some(env_b64) = xdr {
+        if simulate {
+            eprintln!(
+                "{} Simulating transaction on {}...",
+                "→".cyan().bold(),
+                rpc_url
+            );
+            let sim = simulate_transaction(rpc_url, env_b64)
+                .with_context(|| format!("Failed to simulate transaction on {rpc_url}"))?;
+            return decode_simulation(env_b64, &sim, Some(net.display_name()))
+                .context("Failed to decode simulated transaction");
+        }
         return decode_transaction(
             env_b64,
             meta_xdr,
@@ -254,9 +301,13 @@ fn resolve_tx_graph(
         .context("Failed to decode transaction XDR");
     }
 
+    if simulate {
+        bail!(
+            "--simulate requires --xdr <BASE64> (an unsigned or unsubmitted TransactionEnvelope)"
+        );
+    }
+
     let hash = tx_hash.context("Expected --tx <HASH> or --xdr <BASE64>")?;
-    let net = Network::from_name(network_name);
-    let rpc_url = rpc_url_override.unwrap_or_else(|| net.rpc_url());
 
     eprintln!(
         "{} Fetching transaction {} from {}...",
@@ -282,4 +333,50 @@ fn resolve_tx_graph(
         resp.ledger,
     )
     .context("Failed to decode fetched transaction XDR")
+}
+
+fn load_labels(
+    file: Option<&std::path::Path>,
+    inline: &[String],
+) -> Result<HashMap<String, String>> {
+    let mut map = HashMap::new();
+    if let Some(path) = file {
+        let content = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read labels file {}", path.display()))?;
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let parsed: HashMap<String, String> = if ext == "toml" {
+            toml::from_str(&content)
+                .with_context(|| format!("Failed to parse TOML labels in {}", path.display()))?
+        } else {
+            serde_json::from_str(&content)
+                .with_context(|| format!("Failed to parse JSON labels in {}", path.display()))?
+        };
+        map.extend(parsed);
+    }
+
+    for entry in inline {
+        let (k, v) = entry
+            .split_once('=')
+            .with_context(|| format!("Invalid --label `{entry}`: expected ID=NAME"))?;
+        map.insert(k.trim().to_string(), v.trim().to_string());
+    }
+
+    Ok(map)
+}
+
+fn load_specs(entries: &[String]) -> Result<HashMap<String, ContractSpec>> {
+    let mut specs = HashMap::new();
+    for entry in entries {
+        let (cid, path_str) = entry
+            .split_once('=')
+            .with_context(|| format!("Invalid --wasm `{entry}`: expected ID=PATH"))?;
+        let spec = load_wasm_spec(std::path::Path::new(path_str.trim()))
+            .with_context(|| format!("Failed to load WASM spec from {path_str}"))?;
+        specs.insert(cid.trim().to_string(), spec);
+    }
+    Ok(specs)
 }

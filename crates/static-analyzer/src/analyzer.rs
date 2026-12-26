@@ -89,6 +89,7 @@ pub fn analyze_workspace(manifest_or_dir: &Path) -> Result<CallGraph, AnalyzerEr
             contract_struct: None,
             exported_functions: Vec::new(),
             imports: HashMap::new(),
+            struct_fields: HashMap::new(),
             local_clients: HashMap::new(),
             calls: Vec::new(),
         };
@@ -350,6 +351,7 @@ struct CrateAstVisitor {
     contract_struct: Option<String>,
     exported_functions: Vec<String>,
     imports: HashMap<String, String>,
+    struct_fields: HashMap<String, (String, ContractKind, CallKind)>,
     local_clients: HashMap<String, (String, ContractKind, CallKind)>,
     calls: Vec<DiscoveredCall>,
 }
@@ -379,7 +381,23 @@ impl<'ast> Visit<'ast> for CrateAstVisitor {
         if is_contract && self.contract_struct.is_none() {
             self.contract_struct = Some(node.ident.to_string());
         }
+        if let syn::Fields::Named(fields) = &node.fields {
+            for field in &fields.named {
+                if let Some(ident) = &field.ident {
+                    if let Some(info) = extract_client_type(&field.ty) {
+                        self.struct_fields.insert(ident.to_string(), info);
+                    }
+                }
+            }
+        }
         visit::visit_item_struct(self, node);
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        let prev = self.local_clients.clone();
+        self.register_fn_params(&node.sig.inputs);
+        visit::visit_item_fn(self, node);
+        self.local_clients = prev;
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
@@ -390,16 +408,21 @@ impl<'ast> Visit<'ast> for CrateAstVisitor {
                 .map(|s| s.ident == "contractimpl")
                 .unwrap_or(false)
         });
-        if is_contractimpl {
-            for item in &node.items {
-                if let syn::ImplItem::Fn(f) = item {
-                    if matches!(f.vis, syn::Visibility::Public(_)) {
-                        self.exported_functions.push(f.sig.ident.to_string());
-                    }
+        for item in &node.items {
+            if let syn::ImplItem::Fn(f) = item {
+                if is_contractimpl && matches!(f.vis, syn::Visibility::Public(_)) {
+                    self.exported_functions.push(f.sig.ident.to_string());
                 }
             }
         }
         visit::visit_item_impl(self, node);
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        let prev = self.local_clients.clone();
+        self.register_fn_params(&node.sig.inputs);
+        visit::visit_impl_item_fn(self, node);
+        self.local_clients = prev;
     }
 
     fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
@@ -453,7 +476,7 @@ impl<'ast> Visit<'ast> for CrateAstVisitor {
                 resolved: false,
             });
         }
-        // 2. Method call on a tracked `client` variable
+        // 2. Method call on a tracked `client` variable or `self.client` field
         else if let Expr::Path(p) = &*node.receiver {
             if let Some(ident) = p.path.get_ident() {
                 if let Some((target, target_kind, call_kind)) =
@@ -467,6 +490,23 @@ impl<'ast> Visit<'ast> for CrateAstVisitor {
                         source_location: self.loc(line),
                         resolved: true,
                     });
+                }
+            }
+        } else if let Expr::Field(ef) = &*node.receiver {
+            if let (Expr::Path(base), syn::Member::Named(field_ident)) = (&*ef.base, &ef.member) {
+                if base.path.is_ident("self") {
+                    if let Some((target, target_kind, call_kind)) =
+                        self.struct_fields.get(&field_ident.to_string()).cloned()
+                    {
+                        self.calls.push(DiscoveredCall {
+                            target_hint: target,
+                            function: method,
+                            call_kind,
+                            target_kind,
+                            source_location: self.loc(line),
+                            resolved: true,
+                        });
+                    }
                 }
             }
         }
@@ -487,6 +527,21 @@ impl<'ast> Visit<'ast> for CrateAstVisitor {
 }
 
 impl CrateAstVisitor {
+    fn register_fn_params(
+        &mut self,
+        inputs: &syn::punctuated::Punctuated<syn::FnArg, syn::token::Comma>,
+    ) {
+        for arg in inputs {
+            if let syn::FnArg::Typed(pat_ty) = arg {
+                if let Pat::Ident(pat_ident) = &*pat_ty.pat {
+                    if let Some(info) = extract_client_type(&pat_ty.ty) {
+                        self.local_clients.insert(pat_ident.ident.to_string(), info);
+                    }
+                }
+            }
+        }
+    }
+
     fn handle_macro(&mut self, mac: &syn::Macro) {
         let is_contractimport = mac
             .path
@@ -517,26 +572,26 @@ impl CrateAstVisitor {
     }
 }
 
-fn extract_client_new(expr: &Expr) -> Option<(String, ContractKind, CallKind)> {
-    let Expr::Call(ExprCall { func, .. }) = expr else {
-        return None;
-    };
-    let Expr::Path(path) = &**func else {
-        return None;
-    };
-    let segments: Vec<String> = path
-        .path
-        .segments
-        .iter()
-        .map(|s| s.ident.to_string())
-        .collect();
-    if segments.last().map(|s| s.as_str()) != Some("new") || segments.len() < 2 {
-        return None;
+fn extract_client_type(ty: &syn::Type) -> Option<(String, ContractKind, CallKind)> {
+    match ty {
+        syn::Type::Reference(r) => extract_client_type(&r.elem),
+        syn::Type::Path(tp) => {
+            let segments: Vec<String> = tp
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            classify_client_segments(&segments)
+        }
+        _ => None,
     }
+}
 
-    let type_name = &segments[segments.len() - 2];
-    if type_name == "Client" && segments.len() >= 3 {
-        let mod_name = &segments[segments.len() - 3];
+fn classify_client_segments(segments: &[String]) -> Option<(String, ContractKind, CallKind)> {
+    let type_name = segments.last()?;
+    if type_name == "Client" && segments.len() >= 2 {
+        let mod_name = &segments[segments.len() - 2];
         if mod_name == "token" {
             return Some((
                 "SAC (Token)".to_string(),
@@ -568,6 +623,25 @@ fn extract_client_new(expr: &Expr) -> Option<(String, ContractKind, CallKind)> {
     }
 
     None
+}
+
+fn extract_client_new(expr: &Expr) -> Option<(String, ContractKind, CallKind)> {
+    let Expr::Call(ExprCall { func, .. }) = expr else {
+        return None;
+    };
+    let Expr::Path(path) = &**func else {
+        return None;
+    };
+    let segments: Vec<String> = path
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    if segments.last().map(|s| s.as_str()) != Some("new") || segments.len() < 2 {
+        return None;
+    }
+    classify_client_segments(&segments[..segments.len() - 1])
 }
 
 fn extract_symbol_arg(expr: &Expr) -> Option<String> {

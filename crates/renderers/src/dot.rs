@@ -32,6 +32,7 @@ pub fn render_dot(graph: &CallGraph, opts: &RenderOptions) -> String {
         let (fill, border, text_color) = match node.status {
             NodeStatus::Panicked => ("#7f1d1d", "#ef4444", "#ffffff"),
             NodeStatus::Failed => ("#450a0a", "#f87171", "#fecaca"),
+            NodeStatus::CaughtError => ("#431407", "#f97316", "#fed7aa"),
             NodeStatus::Unresolved => ("#451a03", "#f59e0b", "#fde68a"),
             NodeStatus::Success => {
                 if node.kind == ContractKind::StellarAssetContract {

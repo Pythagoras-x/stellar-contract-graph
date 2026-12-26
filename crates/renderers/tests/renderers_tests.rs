@@ -107,3 +107,24 @@ fn renders_all_formats_cleanly() {
     let parsed: CallGraph = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed.nodes.len(), 2);
 }
+
+#[test]
+fn renders_caught_error_status() {
+    let mut g = sample_failing_graph();
+    g.metadata.success = true;
+    g.metadata.failure_summary = None;
+    g.nodes[0].status = NodeStatus::Success;
+    g.nodes[1].status = NodeStatus::CaughtError;
+    g.edges[0].is_failure_path = false;
+
+    let opts = RenderOptions::default();
+    let mmd = render(&g, OutputFormat::Mermaid, &opts);
+    assert!(mmd.contains("class n1 caught;"));
+
+    let dot = render(&g, OutputFormat::Dot, &opts);
+    assert!(dot.contains("#f97316"));
+
+    let svg = render(&g, OutputFormat::Svg, &opts);
+    assert!(svg.contains("#f97316"));
+    assert!(svg.contains("SUCCESS"));
+}

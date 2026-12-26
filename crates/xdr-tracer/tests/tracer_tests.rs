@@ -1,17 +1,20 @@
 use graph_core::{FeeAttributionSource, GraphMode, NodeStatus};
 use stellar_xdr::{
+    ContractCodeEntry, ContractCodeEntryExt, ContractDataDurability, ContractDataEntry,
     ContractEvent, ContractEventBody, ContractEventType, ContractEventV0, ContractExecutable,
     ContractId, DiagnosticEvent, ExtensionPoint, Hash, HostFunction, InvokeContractArgs,
-    InvokeHostFunctionOp, LedgerFootprint, Limits, Memo, MuxedAccount, Operation, OperationBody,
-    Preconditions, ScAddress, ScError, ScSpecEntry, ScSpecFunctionInputV0, ScSpecFunctionV0,
-    ScSpecTypeDef, ScSpecUdtErrorEnumCaseV0, ScSpecUdtErrorEnumV0, ScSymbol, ScVal, SequenceNumber,
-    SorobanResources, SorobanTransactionData, SorobanTransactionDataExt, SorobanTransactionMeta,
+    InvokeHostFunctionOp, LedgerEntryData, LedgerFootprint, Limits, Memo, MuxedAccount, Operation,
+    OperationBody, Preconditions, ScAddress, ScContractInstance, ScError, ScSpecEntry,
+    ScSpecFunctionInputV0, ScSpecFunctionV0, ScSpecTypeDef, ScSpecUdtErrorEnumCaseV0,
+    ScSpecUdtErrorEnumV0, ScSymbol, ScVal, SequenceNumber, SorobanResources,
+    SorobanTransactionData, SorobanTransactionDataExt, SorobanTransactionMeta,
     SorobanTransactionMetaExt, SorobanTransactionMetaExtV1, Transaction, TransactionEnvelope,
     TransactionExt, TransactionMeta, TransactionMetaV3, TransactionV1Envelope, Uint256, WriteXdr,
 };
 use xdr_tracer::{
-    decode_simulation, decode_transaction, enrich_graph_with_specs, parse_wasm_contract_spec,
-    RpcSimulateCost, RpcSimulateResponse,
+    decode_simulation, decode_transaction, enrich_graph_with_specs,
+    extract_wasm_code_from_entry_xdr, extract_wasm_hash_from_instance_xdr,
+    parse_wasm_contract_spec, RpcSimulateCost, RpcSimulateResponse,
 };
 
 fn contract_addr(seed: u8) -> ([u8; 32], ScAddress) {
@@ -451,4 +454,33 @@ fn decodes_simulate_transaction_response() {
     assert_eq!(graph.metadata.resource_fee_stroops, Some(2500));
     assert_eq!(graph.metadata.total_cpu_insns, Some(400_000));
     assert_eq!(graph.nodes[0].fee.fee_stroops, Some(2500));
+}
+
+#[test]
+fn extracts_wasm_hash_and_code_from_ledger_entries() {
+    let (_, contract_addr) = contract_addr(9);
+    let wasm_hash = Hash([7u8; 32]);
+    let instance_entry = LedgerEntryData::ContractData(ContractDataEntry {
+        ext: ExtensionPoint::V0,
+        contract: contract_addr,
+        key: ScVal::LedgerKeyContractInstance,
+        durability: ContractDataDurability::Persistent,
+        val: ScVal::ContractInstance(ScContractInstance {
+            executable: ContractExecutable::Wasm(wasm_hash.clone()),
+            storage: None,
+        }),
+    });
+    let instance_b64 = instance_entry.to_xdr_base64(Limits::none()).unwrap();
+    let parsed_hash = extract_wasm_hash_from_instance_xdr(&instance_b64).unwrap();
+    assert_eq!(parsed_hash, Some(wasm_hash.clone()));
+
+    let fake_wasm = b"\0asm\x01\0\0\0".to_vec();
+    let code_entry = LedgerEntryData::ContractCode(ContractCodeEntry {
+        ext: ContractCodeEntryExt::V0,
+        hash: wasm_hash,
+        code: fake_wasm.clone().try_into().unwrap(),
+    });
+    let code_b64 = code_entry.to_xdr_base64(Limits::none()).unwrap();
+    let parsed_code = extract_wasm_code_from_entry_xdr(&code_b64).unwrap();
+    assert_eq!(parsed_code, Some(fake_wasm));
 }

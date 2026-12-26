@@ -8,8 +8,8 @@ use graph_core::CallGraph;
 use renderers::{render, LayoutDirection, OutputFormat, RenderOptions};
 use static_analyzer::analyze_workspace;
 use xdr_tracer::{
-    decode_simulation, decode_transaction, enrich_graph_with_specs, fetch_transaction,
-    load_wasm_spec, simulate_transaction, ContractSpec, Network,
+    decode_simulation, decode_transaction, enrich_graph_with_specs, fetch_specs_for_graph,
+    fetch_transaction, load_wasm_spec, simulate_transaction, ContractSpec, Network,
 };
 
 #[derive(Parser, Debug)]
@@ -89,6 +89,10 @@ struct Cli {
     /// Enrich a contract's arguments/errors from a compiled .wasm SEP-0048 spec (e.g. C...=path/to/contract.wasm)
     #[arg(long = "wasm", value_name = "ID=PATH")]
     wasm_specs: Vec<String>,
+
+    /// Auto-fetch deployed WASM SEP-0048 specs from Soroban RPC for C... contracts in the graph
+    #[arg(long)]
+    fetch_specs: bool,
 
     /// Exit with non-zero status if dependency cycles are detected (workspace mode)
     #[arg(long)]
@@ -202,7 +206,19 @@ fn main() -> Result<()> {
     let labels = load_labels(cli.labels_file.as_deref(), &cli.labels_inline)?;
     graph.apply_labels(&labels);
 
-    let specs = load_specs(&cli.wasm_specs)?;
+    let mut specs = if cli.fetch_specs {
+        let net = Network::from_name(&cli.network);
+        let rpc_url = cli.rpc_url.as_deref().unwrap_or_else(|| net.rpc_url());
+        eprintln!(
+            "{} Fetching contract WASM specs from {}...",
+            "→".cyan().bold(),
+            rpc_url
+        );
+        fetch_specs_for_graph(rpc_url, &graph)
+    } else {
+        HashMap::new()
+    };
+    specs.extend(load_specs(&cli.wasm_specs)?);
     enrich_graph_with_specs(&mut graph, &specs);
 
     if let Some(max_d) = cli.max_depth {

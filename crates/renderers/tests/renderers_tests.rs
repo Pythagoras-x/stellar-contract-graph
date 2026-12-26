@@ -101,6 +101,10 @@ fn renders_all_formats_cleanly() {
     let html = render(&g, OutputFormat::Html, &opts);
     assert!(html.contains("<!DOCTYPE html>"));
     assert!(html.contains("Node Inspector"));
+    assert!(html.contains("Execution Timeline"));
+    assert!(html.contains("Download SVG"));
+    assert!(html.contains("Download JSON"));
+    assert!(html.contains("Filter nodes"));
     assert!(html.contains("const GRAPH ="));
 
     let json = render(&g, OutputFormat::Json, &opts);
